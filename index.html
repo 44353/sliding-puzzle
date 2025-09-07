@@ -1,0 +1,321 @@
+doctype 
+html
+head
+<meta charset="utf-8"/>
+<title>Sliding Puzzle (Web) Fixed</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:#111; color:#eee; display:flex; gap:20px; padding:20px; }
+  #ui { width:320px; }
+  canvas { background:#222; display:block; box-shadow: 0 6px 24px rgba(0,0,0,0.6); touch-action: manipulation; }
+  button,input,select { font-size:px; margin:px 0; width:100%; }
+  .small { font-size:px; padding:px; }
+  #msg { margin-top:10px; color:#9f9; }
+</style>
+</head>
+<body>
+  <div>
+    <canvas id="board" width="600" height="600"></canvas>
+  </div>
+  <div id="ui">
+    <h2>Sliding Puzzle</h2>
+    <label>Grid size:
+      <select id="gridSize">
+        <option value="3">3  3</option>
+        <option value="4">4  4</option>
+        <option value="5">5  5</option>
+        <option value="6">6  6</option>
+        <option value="7">7  7</option>
+      </select>
+    </label>
+    <button id="shuffleBtn">Shuffle (legal moves)</button>
+    <button id="resetBtn">Reset (solved)</button>
+    <label>Upload an image:
+      <input id="file" type="file" accept="image/*"/>
+    </label>
+    <p class="small">Or place an image named <code>puzzle_image.jpg</code> in the folder and it will load automatically.</p>
+    <p class="small">Controls: Click / Tap tiles. Keys 1..5 change grid size.</p>
+    <div id="stats">
+      <p>Moves: <span id="moves">0</span></p>
+      <p>Time: <span id="time">0</span>s</p>
+    </div>
+    <div id="msg"></div>
+  </div>
+
+<script>
+(() => {
+  const CANVAS_SIZE = 600;
+  const canvas = document.getElementById('board');
+  const ctx = canvas.getContext('2d');
+  canvas.width = canvas.height = CANVAS_SIZE;
+
+  const gridSelect = document.getElementById('gridSize');
+  const shuffleBtn = document.getElementById('shuffleBtn');
+  const resetBtn = document.getElementById('resetBtn');
+  const fileInput = document.getElementById('file');
+  const movesEl = document.getElementById('moves');
+  const timeEl = document.getElementById('time');
+  const msgEl = document.getElementById('msg');
+
+  let gridSize = parseInt(gridSelect.value, 10);
+  let board = [];            // D array of tile indices (0..n^2-1 or -1 for blank)
+  let blankPos = {r:0,c:0};  // where -1 is
+  let moves = 0;
+  let startTime = null;
+  let timer = null;
+
+  // Offscreen buffer: scaled image covering the square canvas
+  const buffer = document.createElement('canvas');
+  buffer.width = buffer.height = CANVAS_SIZE;
+  const bctx = buffer.getContext('2d');
+  let image = new Image();
+  let imageLoaded = false;
+
+  function loadDefaultImage() {
+    image = new Image();
+    image.onload = () => {
+      imageLoaded = true;
+      redrawBuffer();
+      resetBoard();
+      draw();
+    };
+    image.onerror = () => {
+      // fallback pattern
+      imageLoaded = false;
+      bctx.fillStyle = '#444'; bctx.fillRect(0,0,CANVAS_SIZE,CANVAS_SIZE);
+      bctx.fillStyle = '#888'; bctx.fillRect(50,50,500,500);
+      resetBoard();
+      draw();
+    };
+    image.src = 'puzzle_image.jpg';
+  }
+
+  function redrawBuffer() {
+    if (!imageLoaded) return;
+    const iw = image.width, ih = image.height;
+    if (!iw || !ih) return;
+    const scale = Math.max(CANVAS_SIZE / iw, CANVAS_SIZE / ih); // cover strategy
+    const sw = iw * scale, sh = ih * scale;
+    const sx = (CANVAS_SIZE - sw) / 2, sy = (CANVAS_SIZE - sh) / 2;
+    bctx.clearRect(0,0,CANVAS_SIZE,CANVAS_SIZE);
+    bctx.drawImage(image, sx, sy, sw, sh);
+  }
+
+  function createSolved(n) {
+    const g = [];
+    let idx = 0;
+    for (let r=0; r<n; r++) {
+      const row = [];
+      for (let c=0; c<n; c++) {
+        row.push(idx++);
+      }
+      g.push(row);
+    }
+    g[n-1][n-1] = -1; // blank
+    return g;
+  }
+
+  function copyBoard(b) { return b.map(r => r.slice()); }
+
+  function findBlank(b) {
+    for (let r=0;r<b.length;r++){
+      for (let c=0;c<b[r].length;c++){
+        if (b[r][c] === -1) return {r,c};
+      }
+    }
+    return null;
+  }
+
+  function neighborsOf(pos, n) {
+    const out = [];
+    if (pos.r > 0) out.push({r: pos.r-1, c: pos.c});
+    if (pos.r < n-1) out.push({r: pos.r+1, c: pos.c});
+    if (pos.c > 0) out.push({r: pos.r, c: pos.c-1});
+    if (pos.c < n-1) out.push({r: pos.r, c: pos.c+1});
+    return out;
+  }
+
+  function shuffleByMoves(b, movesCount) {
+    const n = b.length;
+    let blank = findBlank(b);
+    if (!blank) return;
+    let br = blank.r, bc = blank.c;
+    for (let i=0;i<movesCount;i++){
+      const opts = neighborsOf({r:br,c:bc}, n);
+      const pick = opts[Math.floor(Math.random() * opts.length)];
+      // swap
+      const tmp = b[pick.r][pick.c];
+      b[pick.r][pick.c] = b[br][bc];
+      b[br][bc] = tmp;
+      br = pick.r; bc = pick.c;
+    }
+  }
+
+  function resetBoard() {
+    gridSize = parseInt(gridSelect.value, 10);
+    board = createSolved(gridSize);
+    const b = findBlank(board);
+    blankPos = b ? b : {r:gridSize-1, c:gridSize-1};
+    moves = 0;
+    startTime = null;
+    clearInterval(timer);
+    movesEl.textContent = moves;
+    timeEl.textContent = '0';
+    msgEl.textContent = '';
+  }
+
+  function shuffleAndStart() {
+    resetBoard();
+    // shuffle by legal moves -> solvable
+    shuffleByMoves(board, gridSize * gridSize * 30);
+    const b = findBlank(board);
+    blankPos = b;
+    moves = 0;
+    movesEl.textContent = moves;
+    startTime = Date.now();
+    clearInterval(timer);
+    timer = setInterval(() => {
+      timeEl.textContent = Math.floor((Date.now() - startTime) / 1000);
+    }, 500);
+    draw();
+  }
+
+  function posToRC(x, y) {
+    const tw = CANVAS_SIZE / gridSize, th = CANVAS_SIZE / gridSize;
+    const r = Math.floor(y / th), c = Math.floor(x / tw);
+    if (r < 0 || r >= gridSize || c < 0 || c >= gridSize) return null;
+    return {r, c};
+  }
+
+  function draw() {
+    ctx.clearRect(0,0,CANVAS_SIZE,CANVAS_SIZE);
+    const tw = CANVAS_SIZE / gridSize, th = CANVAS_SIZE / gridSize;
+    for (let r=0; r<gridSize; r++){
+      for (let c=0; c<gridSize; c++){
+        const val = board[r][c];
+        const dx = c * tw, dy = r * th, dw = tw, dh = th;
+        // background per tile
+        ctx.fillStyle = '#111';
+        ctx.fillRect(dx, dy, dw, dh);
+
+        if (val === -1) {
+          // blank tile
+          ctx.fillStyle = '#0c0c0c';
+          ctx.fillRect(dx + 2, dy + 2, dw - 4, dh - 4);
+          ctx.strokeStyle = '#222';
+          ctx.strokeRect(dx + 2, dy + 2, dw - 4, dh - 4);
+        } else {
+          // draw part of buffer (image)
+          const sw = buffer.width / gridSize, sh = buffer.height / gridSize;
+          const srcR = Math.floor(val / gridSize), srcC = val % gridSize;
+          const sx = srcC * sw, sy = srcR * sh;
+          ctx.drawImage(buffer, sx, sy, sw, sh, dx + 1, dy + 1, dw - 2, dh - 2);
+        }
+      }
+    }
+
+    // subtle grid lines
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+    for (let i=1;i<gridSize;i++){
+      const pos = i * (CANVAS_SIZE / gridSize);
+      ctx.beginPath(); ctx.moveTo(pos, 0); ctx.lineTo(pos, CANVAS_SIZE); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, pos); ctx.lineTo(CANVAS_SIZE, pos); ctx.stroke();
+    }
+  }
+
+  function getPointerCoords(ev) {
+    // works with mouse or touch event objects
+    if (ev.touches && ev.touches.length) {
+      const touch = ev.touches[0];
+      return {clientX: touch.clientX, clientY: touch.clientY};
+    } else if (ev.changedTouches && ev.changedTouches.length) {
+      const touch = ev.changedTouches[0];
+      return {clientX: touch.clientX, clientY: touch.clientY};
+    } else {
+      return {clientX: ev.clientX, clientY: ev.clientY};
+    }
+  }
+
+  function clickHandler(ev) {
+    ev.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const coords = getPointerCoords(ev);
+    const x = coords.clientX - rect.left;
+    const y = coords.clientY - rect.top;
+    const p = posToRC(x, y);
+    if (!p) return;
+    const br = findBlank(board);
+    if (!br) return;
+    const isNeighbor = (Math.abs(p.r - br.r) + Math.abs(p.c - br.c)) === 1;
+    if (isNeighbor) {
+      // swap
+      board[br.r][br.c] = board[p.r][p.c];
+      board[p.r][p.c] = -1;
+      blankPos = {r: p.r, c: p.c};
+      moves++;
+      movesEl.textContent = moves;
+      if (!startTime) {
+        startTime = Date.now();
+        clearInterval(timer);
+        timer = setInterval(() => {
+          timeEl.textContent = Math.floor((Date.now() - startTime) / 1000);
+        }, 500);
+      }
+      draw();
+
+      // check solved
+      let idx = 0, solved = true;
+      for (let rr=0; rr<gridSize; rr++){
+        for (let cc=0; cc<gridSize; cc++){
+          const expect = (rr === gridSize-1 && cc === gridSize-1) ? -1 : idx;
+          if (board[rr][cc] !== expect) { solved = false; break; }
+          idx++;
+        }
+        if (!solved) break;
+      }
+      if (solved) {
+        clearInterval(timer);
+        msgEl.textContent = `Solved! Moves: ${moves}, Time: ${Math.floor((Date.now() - startTime) / 1000)}s`;
+      }
+    }
+  }
+
+  // events
+  canvas.addEventListener('click', clickHandler);
+  canvas.addEventListener('touchstart', clickHandler, {passive:false});
+
+  shuffleBtn.addEventListener('click', shuffleAndStart);
+  resetBtn.addEventListener('click', () => { resetBoard(); draw(); });
+
+  gridSelect.addEventListener('change', () => { resetBoard(); draw(); });
+
+  fileInput.addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const fr = new FileReader();
+    fr.onload = (ev) => {
+      imageLoaded = true;
+      image = new Image();
+      image.onload = () => { redrawBuffer(); resetBoard(); draw(); };
+      image.src = ev.target.result;
+    };
+    fr.readAsDataURL(f);
+  });
+
+  // keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (e.key >= '1' && e.key <= '5') {
+      gridSelect.value = (parseInt(e.key, 10) + 2).toString(); // key 1 -> x3
+      resetBoard(); draw();
+    } else if (e.key === 'r' || e.key === 'R') {
+      shuffleAndStart();
+    }
+  });
+
+  // initial load
+  loadDefaultImage();
+  resetBoard();
+  draw();
+})();
+</script>
+</body>
+</html>
